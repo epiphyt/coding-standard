@@ -52,7 +52,7 @@ class ParamFormatSniff implements Sniff
                 $actual = ($tokens[$stackPtr]['orig_content'] ?? $tokens[$stackPtr]['content']);
 
                 // @param<tab>type<tabs>$var<space>description, with the variable
-                // aligned across the docblock's @param tags (up to five tab stops).
+                // aligned across the docblock's @param tags (up to eleven tabs).
                 if ($expected === null || $separator !== "\t" || $actual !== $expected) {
                     $message = 'Invalid parameter format. Properties must be separated by type and parameter must contain a description.';
                     $this->fixOrError($phpcsFile, $stackPtr, $tagPos, $message, $expected);
@@ -289,9 +289,10 @@ class ParamFormatSniff implements Sniff
      * the widest type, so the widest type gets a single separating tab and the
      * narrower ones pad up to the same column. The minimum is two stops, so short
      * types (int) always reach two stops while wider types still need only one
-     * tab. A type that would need more than five stops is ignored here: it does
-     * not raise the target (the rest align to the widest remaining type) and
-     * keeps a single tab of its own, sticking out past the column.
+     * tab. The padding between a type and its variable is limited to eleven
+     * tabs: a type that would push the narrowest type past that limit is ignored
+     * here. It does not raise the target (the rest align to the widest remaining
+     * type) and keeps a single tab of its own, sticking out past the column.
      */
     private function paramTargetStops(File $phpcsFile, $commentStart, $tabWidth)
     {
@@ -305,7 +306,7 @@ class ParamFormatSniff implements Sniff
             return 2;
         }
 
-        $stops = 2;
+        $candidates = [];
 
         for ($i = ($commentStart + 1); $i < $closer; $i++) {
             if ($tokens[$i]['code'] !== T_DOC_COMMENT_TAG || $tokens[$i]['content'] !== '@param') {
@@ -324,17 +325,28 @@ class ParamFormatSniff implements Sniff
                 continue;
             }
 
-            $candidate = (\intdiv(\strlen($matches[1]), $tabWidth) + 1);
+            // The number of whole tab stops the type occupies.
+            $candidates[] = \intdiv(\strlen($matches[1]), $tabWidth);
+        }
 
+        $stops = 2;
+
+        if ($candidates === []) {
+            return $stops;
+        }
+
+        // The narrowest type needs the most tabs to reach the target, so it
+        // limits how far the target may move away from the types.
+        $maxStops = (\min($candidates) + 11);
+
+        foreach ($candidates as $candidate) {
             // Over-wide types are ignored: they keep a single tab and the others
-            // align to the widest type that still fits within five stops.
-            if ($candidate > 11) {
+            // align to the widest type that needs at most eleven tabs of padding.
+            if (($candidate + 1) > $maxStops) {
                 continue;
             }
 
-            if ($candidate > $stops) {
-                $stops = $candidate;
-            }
+            $stops = \max($stops, ($candidate + 1));
         }
 
         return $stops;
