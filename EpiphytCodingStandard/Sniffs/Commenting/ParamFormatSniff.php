@@ -71,7 +71,7 @@ class ParamFormatSniff implements Sniff
 
             case '@var':
                 // Only class properties need the type and description to be
-                // separated by a tab; e.g. variables inside methods don't.
+                // separated by a single space; e.g. variables inside methods don't.
                 if (!$this->isPropertyComment($phpcsFile, $commentStart)) {
                     $this->checkDefault($phpcsFile, $stackPtr, $tagPos);
                     break;
@@ -85,9 +85,9 @@ class ParamFormatSniff implements Sniff
                 }
                 $actual = \rtrim(($tokens[$stackPtr]['orig_content'] ?? $tokens[$stackPtr]['content']));
 
-                // @var<tab>type<tab>description
+                // @var<tab>type<space>description
                 if ($expected === null || $separator !== "\t" || $actual !== $expected) {
-                    $message = 'Invalid property @var format. A single tab must follow the @var and separate the type from the description.';
+                    $message = 'Invalid property @var format. A single tab must follow the @var and a single space must separate the type from the description.';
                     $this->fixOrError($phpcsFile, $stackPtr, $tagPos, $message, $expected, 'InvalidPropertyVarFormat');
                 }
             break;
@@ -206,7 +206,7 @@ class ParamFormatSniff implements Sniff
 
     /**
      * Build the corrected string content for an @var tag of a class property:
-     * the type and the description (if any), separated by a single tab.
+     * the type and the description (if any), separated by a single space.
      *
      * The type ends at the first whitespace outside of brackets, so types like
      * array<string, int> or array{foo: int} are kept intact. Whitespace around
@@ -250,7 +250,7 @@ class ParamFormatSniff implements Sniff
                 continue;
             }
 
-            return $type . "\t" . $description;
+            return $type . ' ' . $description;
         }
 
         return $value;
