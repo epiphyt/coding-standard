@@ -4,6 +4,7 @@ namespace EpiphytCodingStandard\Sniffs\Comments;
 
 use PHP_CodeSniffer\Sniffs\Sniff;
 use PHP_CodeSniffer\Files\File;
+use PHP_CodeSniffer\Util\Tokens;
 
 class ParamFormatSniff implements Sniff
 {
@@ -68,16 +69,191 @@ class ParamFormatSniff implements Sniff
                 }
             break;
 
-            default:
-                $content = $phpcsFile->getTokensAsString($tagPos, 3, true);
+            case '@var':
+                // Only class properties need the type and description to be
+                // separated by a tab; e.g. variables inside methods don't.
+                if (!$this->isPropertyComment($phpcsFile, $commentStart)) {
+                    $this->checkDefault($phpcsFile, $stackPtr, $tagPos);
+                    break;
+                }
 
-                // @command<tab>content
-                if (!\preg_match('/^' . \preg_quote($tokens[$tagPos]['content'], '/') . '\t+\S/', $content)) {
-                    $message = 'Invalid parameter format. A tab must follow the @command.';
-                    $this->fixOrError($phpcsFile, $stackPtr, $tagPos, $message, $this->buildDefault($tokens[$stackPtr]));
+                $expected = $this->buildPropertyVar($tokens[$stackPtr]);
+                $separator = '';
+
+                if ($tokens[($stackPtr - 1)]['code'] === T_DOC_COMMENT_WHITESPACE) {
+                    $separator = ($tokens[($stackPtr - 1)]['orig_content'] ?? $tokens[($stackPtr - 1)]['content']);
+                }
+                $actual = \rtrim(($tokens[$stackPtr]['orig_content'] ?? $tokens[$stackPtr]['content']));
+
+                // @var<tab>type<tab>description
+                if ($expected === null || $separator !== "\t" || $actual !== $expected) {
+                    $message = 'Invalid property @var format. A single tab must follow the @var and separate the type from the description.';
+                    $this->fixOrError($phpcsFile, $stackPtr, $tagPos, $message, $expected, 'InvalidPropertyVarFormat');
                 }
             break;
+
+            default:
+                $this->checkDefault($phpcsFile, $stackPtr, $tagPos);
+            break;
         }
+    }
+
+    /**
+     * Check any tag without a specific format, which only requires a tab
+     * followed by some content.
+     */
+    private function checkDefault(File $phpcsFile, $stackPtr, $tagPos)
+    {
+        $tokens = $phpcsFile->getTokens();
+        $content = $phpcsFile->getTokensAsString($tagPos, 3, true);
+
+        // @command<tab>content
+        if (!\preg_match('/^' . \preg_quote($tokens[$tagPos]['content'], '/') . '\t+\S/', $content)) {
+            $message = 'Invalid parameter format. A tab must follow the @command.';
+            $this->fixOrError($phpcsFile, $stackPtr, $tagPos, $message, $this->buildDefault($tokens[$stackPtr]));
+        }
+    }
+
+    /**
+     * Whether the docblock documents a class property, i.e. the next code
+     * after it (skipping attributes, modifiers and the type declaration) is a
+     * variable declared directly in a class, trait, interface or enum, or a
+     * promoted constructor property.
+     */
+    private function isPropertyComment(File $phpcsFile, $commentStart)
+    {
+        $tokens = $phpcsFile->getTokens();
+        $closer = ($tokens[$commentStart]['comment_closer'] ?? null);
+
+        if ($closer === null) {
+            return false;
+        }
+
+        $modifiers = [
+            T_PUBLIC,
+            T_PROTECTED,
+            T_PRIVATE,
+            T_VAR,
+            T_STATIC,
+            T_READONLY,
+            T_FINAL,
+            T_ABSTRACT,
+        ];
+
+        // Asymmetric visibility (PHP 8.4) is only known to newer PHPCS versions.
+        foreach (['T_PUBLIC_SET', 'T_PROTECTED_SET', 'T_PRIVATE_SET'] as $constant) {
+            if (\defined($constant)) {
+                $modifiers[] = \constant($constant);
+            }
+        }
+
+        $modifiers = \array_flip($modifiers);
+        $typeTokens = \array_flip([
+            T_STRING,
+            T_NS_SEPARATOR,
+            T_NAME_QUALIFIED,
+            T_NAME_FULLY_QUALIFIED,
+            T_NAME_RELATIVE,
+            T_NULLABLE,
+            T_TYPE_UNION,
+            T_TYPE_INTERSECTION,
+            T_TYPE_OPEN_PARENTHESIS,
+            T_TYPE_CLOSE_PARENTHESIS,
+            T_ARRAY,
+            T_CALLABLE,
+            T_SELF,
+            T_PARENT,
+            T_NULL,
+            T_FALSE,
+            T_TRUE,
+        ]);
+        $hasModifier = false;
+
+        for ($i = ($closer + 1); $i < $phpcsFile->numTokens; $i++) {
+            $code = $tokens[$i]['code'];
+
+            if ($code === T_ATTRIBUTE && isset($tokens[$i]['attribute_closer'])) {
+                $i = $tokens[$i]['attribute_closer'];
+
+                continue;
+            }
+
+            if (isset($modifiers[$code])) {
+                $hasModifier = true;
+
+                continue;
+            }
+
+            if (!isset(Tokens::$emptyTokens[$code]) && !isset($typeTokens[$code])) {
+                break;
+            }
+        }
+
+        if (!isset($tokens[$i]) || $tokens[$i]['code'] !== T_VARIABLE || empty($tokens[$i]['conditions'])) {
+            return false;
+        }
+
+        // A variable within parentheses is a function parameter, which is only
+        // a property if it is promoted in the constructor.
+        if (!empty($tokens[$i]['nested_parenthesis']) && !$hasModifier) {
+            return false;
+        }
+
+        $conditions = $tokens[$i]['conditions'];
+
+        return isset(Tokens::$ooScopeTokens[\end($conditions)]);
+    }
+
+    /**
+     * Build the corrected string content for an @var tag of a class property:
+     * the type and the description (if any), separated by a single tab.
+     *
+     * The type ends at the first whitespace outside of brackets, so types like
+     * array<string, int> or array{foo: int} are kept intact. Whitespace around
+     * union and intersection separators as well as after a colon (e.g. the
+     * return type of callable(): void) is considered part of the type, too.
+     */
+    private function buildPropertyVar(array $stringToken)
+    {
+        $value = \trim(($stringToken['orig_content'] ?? $stringToken['content']));
+
+        if ($value === '') {
+            return null;
+        }
+
+        $depth = 0;
+        $length = \strlen($value);
+
+        for ($i = 0; $i < $length; $i++) {
+            $char = $value[$i];
+
+            if (\strpos('<({[', $char) !== false) {
+                $depth++;
+
+                continue;
+            }
+
+            if (\strpos('>)}]', $char) !== false) {
+                $depth = \max(0, ($depth - 1));
+
+                continue;
+            }
+
+            if ($depth > 0 || ($char !== ' ' && $char !== "\t")) {
+                continue;
+            }
+
+            $type = \rtrim(\substr($value, 0, $i));
+            $description = \ltrim(\substr($value, $i));
+
+            if (\in_array(\substr($type, -1), [':', '|', '&'], true) || \in_array($description[0], ['|', '&'], true)) {
+                continue;
+            }
+
+            return $type . "\t" . $description;
+        }
+
+        return $value;
     }
 
     /**
@@ -222,7 +398,7 @@ class ParamFormatSniff implements Sniff
      * plain error. The fix normalises the separator after the tag to a single
      * tab and rewrites the value token with the rebuilt content.
      */
-    private function fixOrError(File $phpcsFile, $stackPtr, $tagPos, $message, $fixedValue)
+    private function fixOrError(File $phpcsFile, $stackPtr, $tagPos, $message, $fixedValue, $code = 'InvalidFormat')
     {
         $tokens = $phpcsFile->getTokens();
         $wsPos = ($stackPtr - 1);
@@ -239,12 +415,12 @@ class ParamFormatSniff implements Sniff
         }
 
         if (!$fixable) {
-            $phpcsFile->addError($message, $tagPos, 'InvalidFormat');
+            $phpcsFile->addError($message, $tagPos, $code);
 
             return;
         }
 
-        $fix = $phpcsFile->addFixableError($message, $tagPos, 'InvalidFormat');
+        $fix = $phpcsFile->addFixableError($message, $tagPos, $code);
 
         if ($fix) {
             $phpcsFile->fixer->beginChangeset();
