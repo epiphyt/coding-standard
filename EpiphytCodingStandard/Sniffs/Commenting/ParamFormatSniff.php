@@ -70,8 +70,9 @@ class ParamFormatSniff implements Sniff
             break;
 
             case '@var':
-                // Only class properties need the type and description to be
-                // separated by a single space; e.g. variables inside methods don't.
+                // Only class properties need two tabs after the @var and the type
+                // and description separated by a single space; e.g. variables
+                // inside methods don't.
                 if (!$this->isPropertyComment($phpcsFile, $commentStart)) {
                     $this->checkDefault($phpcsFile, $stackPtr, $tagPos);
                     break;
@@ -85,10 +86,10 @@ class ParamFormatSniff implements Sniff
                 }
                 $actual = \rtrim(($tokens[$stackPtr]['orig_content'] ?? $tokens[$stackPtr]['content']));
 
-                // @var<tab>type<space>description
-                if ($expected === null || $separator !== "\t" || $actual !== $expected) {
-                    $message = 'Invalid property @var format. A single tab must follow the @var and a single space must separate the type from the description.';
-                    $this->fixOrError($phpcsFile, $stackPtr, $tagPos, $message, $expected, 'InvalidPropertyVarFormat');
+                // @var<tab><tab>type<space>description
+                if ($expected === null || $separator !== "\t\t" || $actual !== $expected) {
+                    $message = 'Invalid property @var format. Two tabs must follow the @var and a single space must separate the type from the description.';
+                    $this->fixOrError($phpcsFile, $stackPtr, $tagPos, $message, $expected, 'InvalidPropertyVarFormat', "\t\t");
                 }
             break;
 
@@ -407,10 +408,10 @@ class ParamFormatSniff implements Sniff
 
     /**
      * Add a fixable error when a corrected value is available, otherwise a
-     * plain error. The fix normalises the separator after the tag to a single
-     * tab and rewrites the value token with the rebuilt content.
+     * plain error. The fix normalises the separator after the tag (a single tab
+     * by default) and rewrites the value token with the rebuilt content.
      */
-    private function fixOrError(File $phpcsFile, $stackPtr, $tagPos, $message, $fixedValue, $code = 'InvalidFormat')
+    private function fixOrError(File $phpcsFile, $stackPtr, $tagPos, $message, $fixedValue, $code = 'InvalidFormat', $separator = "\t")
     {
         $tokens = $phpcsFile->getTokens();
         $wsPos = ($stackPtr - 1);
@@ -436,7 +437,7 @@ class ParamFormatSniff implements Sniff
 
         if ($fix) {
             $phpcsFile->fixer->beginChangeset();
-            $phpcsFile->fixer->replaceToken($wsPos, "\t");
+            $phpcsFile->fixer->replaceToken($wsPos, $separator);
             $phpcsFile->fixer->replaceToken($stackPtr, $fixedValue);
             $phpcsFile->fixer->endChangeset();
         }
